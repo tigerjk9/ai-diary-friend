@@ -30,12 +30,15 @@ CHAT_MAX_CHARS = 500
 # 힘든 마음이 보일 때 보여 줄 안내 (고정 문구)
 SAFETY_NOTICE = ("혼자 힘들어하지 않아도 돼요. 믿을 수 있는 어른(선생님, 보호자)에게 이야기해 보거나, "
                  "청소년상담전화 1388, 자살예방상담전화 109(24시간)에 전화하면 도움을 받을 수 있어요.")
-SELF_HARM_PATTERN = re.compile(r"죽고\s*싶|자해|자살|사라지고\s*싶")
+# 위험 표현 (자살골·자해 예방 교육 같은 낱말은 빼요)
+SELF_HARM_PATTERN = re.compile(
+    r"죽고\s*싶|죽어\s*버리고\s*싶|살기\s*싫|사라지고\s*싶|없어지고\s*싶|뛰어\s*내리고\s*싶"
+    r"|자살(?!골|\s*예방)|자해(?!\s*예방)")
 SAFETY_PROMPT_LINE = (" 만약 학생이 위험해 보이거나 스스로를 해치고 싶은 마음이 느껴지면, "
                       "혼자 견디지 말고 선생님이나 보호자처럼 믿을 수 있는 어른에게 꼭 이야기해 보라고 부드럽게 권해줘.")
 
 
-def friendly_error(e):
+def friendly_error(e, chat=False):
     """OpenAI 오류를 학생이 이해하기 쉬운 한국어 문구로 바꿔요. (원문은 서버 콘솔에만 남겨요)"""
     print(f"[AI 일기 친구] OpenAI 오류: {type(e).__name__}: {e}", file=sys.stderr)
     if isinstance(e, openai.AuthenticationError):
@@ -46,8 +49,12 @@ def friendly_error(e):
         return "🐢 AI의 응답이 너무 늦어지고 있어요. 잠시 후 다시 시도해 주세요."
     if isinstance(e, openai.APIConnectionError):
         return "📡 AI 서버에 연결할 수 없어요. 인터넷 연결을 확인하고 다시 시도해 주세요."
+    if isinstance(e, openai.PermissionDeniedError):
+        return "🔒 API 키에 이 모델을 쓸 권한이 없어요. 키나 모델 설정을 확인해 주세요."
     if isinstance(e, openai.NotFoundError):
         return "🤖 모델을 찾을 수 없어요. 모델 이름(OPENAI_MODEL)을 확인해 주세요."
+    if isinstance(e, openai.BadRequestError) and chat:
+        return "📝 메시지가 너무 길거나 요청이 올바르지 않아요. 조금 줄여서 다시 보내 주세요."
     if isinstance(e, openai.BadRequestError):
         return "📝 일기가 너무 길거나 요청이 올바르지 않아요. 내용을 조금 줄여서 다시 시도해 주세요."
     return "😥 AI에 일시적인 문제가 생겼어요. 잠시 후 다시 시도해 주세요."
@@ -55,7 +62,8 @@ def friendly_error(e):
 
 def parse_score(text):
     """AI 응답에서 첫 번째 숫자를 찾아 0~10 사이 정수로 바꿔요. 숫자가 없으면 None."""
-    text = re.sub(r"\d+\s*점\s*만점|/\s*10(?!\d)", " ", text or "")  # '10점 만점에', '/10' 같은 기준 숫자는 빼요
+    # '10점 만점에', '/10', '0~10', '(0-10)' 같은 기준 숫자는 먼저 빼요
+    text = re.sub(r"\d+\s*점\s*만점|/\s*10(?!\d)|\d+\s*[~\-–]\s*10(?!\d)", " ", text or "")
     match = re.search(r"-?\d+(?:\.\d+)?", text)
     if not match:
         return None
@@ -358,13 +366,25 @@ def chat_with_ai(message_history, diary_text=None):
         )
         return (response.choices[0].message.content or "").strip()
     except Exception as e: 
-        st.error(f"채팅 중 문제가 생겼어요. {friendly_error(e)}")
+        st.error(f"채팅 중 문제가 생겼어요. {friendly_error(e, chat=True)}")
         return None
 
 
 def bubble_html(text):
-    """말풍선 안의 글자를 HTML이 아닌 그냥 글자로 보여 줘요. (줄바꿈은 유지)"""
-    return html.escape(text).replace("\r\n", "\n").replace("\n", "<br>")
+    """말풍선 글자를 안전하게 보여 줘요: HTML은 글자 그대로 두고, 굵게·목록·코드 같은 간단한 마크다운만 바꿔요."""
+    paragraphs = []
+    for block in re.split(r"\n\s*\n", text.replace("\r\n", "\n").strip()):
+        lines = []
+        for line in block.split("\n"):
+            line = html.escape(line.strip())
+            line = re.sub(r"^#{1,6}\s+(.+)$", r"<b>\1</b>", line)           # ### 제목 → 굵게
+            line = re.sub(r"^[-*+]\s+", "• ", line)                         # - 항목 → • 항목
+            line = re.sub(r"`([^`]+)`", r"<code>\1</code>", line)           # `코드`
+            line = re.sub(r"\*\*(.+?)\*\*|__(.+?)__", lambda m: f"<b>{m.group(1) or m.group(2)}</b>", line)
+            line = re.sub(r"(?<![\w*])\*(?=\S)([^*]+?)(?<=\S)\*(?![\w*])", r"<i>\1</i>", line)
+            lines.append(line)
+        paragraphs.append("<br>".join(lines))
+    return "<br><br>".join(paragraphs)
 
 
 def entries_to_markdown(entries):
@@ -398,7 +418,10 @@ st.markdown("""
 그 후에는 저와 자유롭게 대화를 이어갈 수 있답니다! 😊
 """)
 
-diary_content = st.text_area("오늘의 일기를 자유롭게 써보세요:", height=250, placeholder="여기에 일기를 작성해주세요...", key="diary_input", max_chars=DIARY_MAX_CHARS)
+diary_content = st.text_area("오늘의 일기를 자유롭게 써보세요:", height=250, placeholder="여기에 일기를 작성해주세요...", key="diary_input")
+diary_too_long = len(diary_content) > DIARY_MAX_CHARS
+if diary_too_long:
+    st.warning(f"일기가 {DIARY_MAX_CHARS:,}자를 넘었어요 (지금 {len(diary_content):,}자). 조금 줄여서 다시 눌러 주세요. ✂️")
 
 
 def request_analysis():
@@ -415,6 +438,8 @@ if st.session_state.analyzing:
             notify("error", "먼저 사이드바에서 OpenAI API 키를 설정하고 클라이언트 초기화를 성공적으로 완료해주세요.")
         elif not diary_content.strip(): 
             notify("warning", "일기 내용을 입력해주세요! ✍️")
+        elif diary_too_long:
+            pass  # 위의 글자 수 경고가 보이므로 AI를 부르지 않아요
         elif diary_content == st.session_state.last_analyzed_text and st.session_state.emotion_score is not None:
             notify("info", "이미 분석한 일기예요. 내용을 고치면 다시 분석할 수 있어요. 🙂")
         else:
@@ -484,6 +509,8 @@ if st.session_state.get('client_init_success', False) and st.session_state.opena
 
     def handle_chat_submit():
         user_message = st.session_state.get("chat_input_text", "")
+        if len(user_message) > CHAT_MAX_CHARS:
+            return  # 너무 길면 보내지 않고, 줄일 수 있게 글자를 그대로 둬요
         if user_message.strip():
             st.session_state.chat_history.append(("User", user_message))
             st.session_state.chat_pending = True
@@ -493,9 +520,11 @@ if st.session_state.get('client_init_success', False) and st.session_state.opena
         "AI에게 메시지를 보내보세요:", 
         key="chat_input_text", 
         on_change=handle_chat_submit,
-        max_chars=CHAT_MAX_CHARS,
         placeholder="하고 싶은 말을 자유롭게 적고 Enter를 누르세요..."
     )
+    _chat_len = len(st.session_state.get("chat_input_text", ""))
+    if _chat_len > CHAT_MAX_CHARS:
+        st.warning(f"메시지가 {CHAT_MAX_CHARS}자를 넘었어요 (지금 {_chat_len:,}자). 조금 줄여서 다시 보내 주세요. ✂️")
 else:
     if st.session_state.emotion_score is not None: 
         st.info("AI와 대화를 계속하려면 사이드바에서 유효한 OpenAI API 키를 설정하고 클라이언트 초기화를 완료해주세요.")
