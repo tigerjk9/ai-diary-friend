@@ -35,11 +35,20 @@ CHART_STRETCH = ({"width": "stretch"} if "width" in inspect.signature(st.altair_
 # 힘든 마음이 보일 때 보여 줄 안내 (고정 문구)
 SAFETY_NOTICE = ("혼자 힘들어하지 않아도 돼요. 믿을 수 있는 어른(선생님, 보호자)에게 이야기해 보거나, "
                  "청소년상담전화 1388, 자살예방상담전화 109(24시간)에 전화하면 도움을 받을 수 있어요.")
-# 위험 표현 (자살골·자해 예방 교육 같은 낱말은 빼요)
+# 위험 표현 (자살골·자살률·자해 예방/방지 교육, '죽고 싶지 않아' 같은 말은 빼요)
+# 놓치는 것이 더 위험하므로, 애매하면 안내를 보여 주는 쪽으로 정해요
 SELF_HARM_PATTERN = re.compile(
-    r"죽고\s*(?:만\s*)?싶|죽어\s*버리고\s*싶|살기\s*(?:가\s*)?싫|살고\s*싶지\s*(?:가\s*)?(?:않|안)"
-    r"|사라지고\s*싶|없어지고\s*싶|뛰어\s*내리고\s*싶|극단적\s*(?:인\s*)?선택(?!\s*예방)"
-    r"|자살(?!골|\s*예방)|자해(?!\s*예방)")
+    r"죽고\s*(?:만\s*)?싶(?!지\s*(?:는\s*|도\s*)?않)|죽을래|죽어\s*버(?:릴|리고\s*싶)"
+    r"|살기\s*(?:가\s*)?싫|살고\s*싶지\s*(?:가\s*)?(?:않|안)|(?:살아\s*갈|(?<![을를])(?<![을를]\s)살)\s*이유\s*(?:가|도)?\s*없"
+    r"|사라지고\s*싶|없어지고\s*싶|뛰어\s*내리고\s*싶|목숨\s*(?:을|를)?\s*끊|삶\s*(?:을)?\s*끝내고\s*싶|다\s*끝내고\s*싶"
+    r"|극단적\s*(?:인\s*)?선택(?!\s*(?:을\s*)?(?:예방|방지))"
+    r"|자살(?!골|률|\s*(?:을\s*)?(?:예방|방지))|자해(?!\s*(?:를\s*)?(?:예방|방지))"
+    r"|kill\s+myself|wann?a\s+die|want(?:s|ed)?\s+to\s+die|end\s+my\s+life|suicid(?:e|al)(?!\s+prevention)",
+    re.IGNORECASE)
+# 위험하지 않은 흔한 말 ('숙제 다 끝내고 싶다', '배고파 죽을래' 같은 과장)은 먼저 지우고 찾아요
+SELF_HARM_BENIGN = re.compile(
+    r"(?:숙제|과제|공부|청소|시험|게임|방학\s*숙제)\s*(?:를|을|도)?\s*(?:빨리\s*)?다\s*끝내고\s*싶"
+    r"|(?:배고파|배불러|졸려|웃겨|더워|추워|심심해)\s*(?:서\s*)?죽을래")
 SAFETY_PROMPT_LINE = (" 만약 학생이 위험해 보이거나 스스로를 해치고 싶은 마음이 느껴지면, "
                       "혼자 견디지 말고 선생님이나 보호자처럼 믿을 수 있는 어른에게 꼭 이야기해 보라고 부드럽게 권해줘.")
 
@@ -70,7 +79,7 @@ def friendly_error(e, chat=False):
 SCORE_SCALE_PATTERN = re.compile(
     r"\d+\s*점\s*(?:만점|중(?!간)|척도|기준)"
     r"|(?:\d+|영)\s*(?:점\s*)?(?:에서|부터|~|〜|-|–)\s*10(?!\d)\s*(?:점\s*)?(?:사이|까지)?"
-    r"|/\s*10(?!\d)|out\s+of\s+10(?!\d)", re.IGNORECASE)
+    r"|/\s*10(?!\d)|\b(?:out\s+)?of\s+10(?!\d)", re.IGNORECASE)
 
 
 def parse_score(text):
@@ -78,8 +87,14 @@ def parse_score(text):
 
     '10점 중 6점'처럼 문장으로 답해도 기준 숫자(10, 0~10 등)는 먼저 빼고,
     남은 숫자가 하나면 그 숫자를, 여러 개면 마지막 숫자를 점수로 써요.
+    '7 (10은 매우 행복함)'처럼 괄호 안 설명은, 괄호 밖에 숫자가 있으면 빼고 봐요.
+    '70%' 같은 퍼센트는 무슨 뜻인지 알 수 없어서 점수로 쓰지 않아요 (숫자가 없으면 다시 시도 안내).
     """
     text = SCORE_SCALE_PATTERN.sub(" ", text or "")
+    text = re.sub(r"\d+(?:\.\d+)?\s*%", " ", text)
+    outside = re.sub(r"\([^()]*\)|\[[^\[\]]*\]|（[^（）]*）", " ", text)
+    if re.search(r"\d", outside):
+        text = outside
     numbers = re.findall(r"\d+(?:\.\d+)?", text)
     if not numbers:
         return None
@@ -88,7 +103,7 @@ def parse_score(text):
 
 def needs_care(score, text):
     """점수가 아주 낮거나 일기에 위험한 표현이 있으면 True."""
-    return (score is not None and score <= 2) or bool(SELF_HARM_PATTERN.search(text or ""))
+    return (score is not None and score <= 2) or bool(SELF_HARM_PATTERN.search(SELF_HARM_BENIGN.sub(" ", text or "")))
 
 # Streamlit 페이지 설정
 st.set_page_config(page_title="AI 일기 친구", page_icon="📔", layout="wide")
@@ -186,7 +201,7 @@ with st.sidebar:
                 # http_client=custom_http_client
                 # )
                 # 변경된 코드: OpenAI 라이브러리가 내부 기본 httpx 클라이언트를 사용하도록 함
-                # timeout·max_retries: 응답이 없을 때 오래 기다리지 않도록 (최악 약 80초)
+                # timeout·max_retries: 응답이 없을 때 오래 기다리지 않도록 (호출 한 번에 최악 약 80초, 일기 분석은 두 번 부르니 최악 약 160초)
                 st.session_state.openai_client = OpenAI(
                     api_key=final_api_key, timeout=40, max_retries=1
                 )
@@ -394,7 +409,9 @@ def _link_html(m):
 def bubble_html(text):
     """말풍선 글자를 안전하게 보여 줘요: HTML은 글자 그대로 두고, 굵게·목록·코드·링크 같은 간단한 마크다운만 바꿔요."""
     paragraphs = []
-    for block in re.split(r"\n\s*\n", text.replace("\x00", "").replace("\r\n", "\n").strip()):
+    # \r, \u2028 같은 줄바꿈도 모두 \n으로 바꿔 나눠요 → 결과에는 줄바꿈이 없어서 HTML 블록 밖으로 새지 않아요
+    text = "\n".join(text.replace("\x00", "").splitlines())
+    for block in re.split(r"\n\s*\n", text.strip()):
         lines = []
         for line in block.split("\n"):
             line = html.escape(line.strip())
@@ -417,7 +434,7 @@ def bubble_html(text):
             line = re.sub(r"\x00(\d+)\x00", lambda m: links[int(m.group(1))], line)
             lines.append(line)
         paragraphs.append("<br>".join(lines))
-    return "<br><br>".join(paragraphs)
+    return re.sub(r"\s", " ", "<br><br>".join(paragraphs))  # 혹시 남은 줄바꿈 문자도 한 줄로
 
 
 def entries_to_markdown(entries):
@@ -539,6 +556,9 @@ if st.session_state.get('client_init_success', False) and st.session_state.opena
             if ai_response:
                 st.session_state.chat_history.append(("AI", ai_response))
                 render_bubble("AI", ai_response)
+        # 대화에서 힘든 마음이 보이면 대화 바로 아래에도 같은 안내를 보여 줘요
+        if any(role == "User" and needs_care(None, m) for role, m in st.session_state.chat_history):
+            st.info(SAFETY_NOTICE, icon="💙")
 
     def handle_chat_submit():
         user_message = st.session_state.get("chat_input_text", "")
