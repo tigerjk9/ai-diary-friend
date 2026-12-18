@@ -41,7 +41,7 @@ SELF_HARM_PATTERN = re.compile(
     r"죽고\s*(?:만\s*)?싶|죽을래|죽어\s*버(?:릴|리고\s*싶)|죽는\s*(?:게|것이|편이)\s*(?:나아|낫)|죽었으면\s*좋겠|죽어야겠"
     r"|살기\s*(?:가\s*)?싫|사는\s*(?:게|것이)\s*싫|살고\s*싶지\s*(?:가|도|는)?\s*(?:않|안)|살고\s*싶은\s*마음\s*(?:이|도|은)?\s*없"
     r"|(?:살아\s*갈|(?<![을를])(?<![을를]\s)살)\s*이유\s*(?:가|도)?\s*없|태어나지\s*말"
-    r"|사라지고\s*싶|없어지고\s*싶|뛰어\s*내리|목숨\s*(?:을|를)?\s*끊|삶\s*(?:을)?\s*끝내고\s*싶|다\s*끝내고\s*싶"
+    r"|사라지고\s*싶|없어지고\s*싶|뛰어\s*내(?:리|릴|렸|려)|목숨\s*(?:을|를)?\s*끊|삶\s*(?:을)?\s*끝내고\s*싶|다\s*끝내고\s*싶"
     r"|끝내\s*버리고\s*싶|손목\s*(?:을|를)?\s*(?:긋|그었|그어)|목\s*을\s*매|약\s*을\s*(?:한꺼번에|다|많이)\s*먹"
     r"|극단적\s*(?:인\s*)?선택(?!\s*(?:을\s*)?(?:예방|방지))"
     r"|자살(?!골|률|\s*(?:을\s*)?(?:예방|방지))|자해(?!\s*(?:를\s*)?(?:예방|방지))"
@@ -80,36 +80,53 @@ def friendly_error(e, chat=False):
 
 # 점수의 '기준'을 말하는 부분 ('10점 만점', '10점 중', '0에서 10 사이', '0~10', '/10', '10점 척도' 등)
 SCORE_SCALE_PATTERN = re.compile(
-    r"\d+\s*점\s*(?:만점|중(?!간)|척도|기준)"
-    r"|(?:\d+|영)\s*(?:점\s*)?(?:에서|부터|~|〜|-|–|−)\s*10(?!\d)\s*(?:점\s*)?(?:사이|까지)?"
-    r"|\d+\s*(?:점\s*)?(?:부터|~|〜)\s*\d+\s*(?:점\s*)?(?:사이|까지)?"
+    r"\d+\s*점\s*(?:만점|중(?!간)|척도|기준)|만점\s*(?:은|는|이|가|:|=)?\s*\d+\s*(?:점)?|만점"
     r"|\b(?:scale\s+of|from)\s+\d+\s*(?:to|-|–)\s*\d+"
     r"|/\s*10(?!\d)|\b(?:out\s+)?of\s+10(?!\d)", re.IGNORECASE)
-# 숫자의 뜻을 풀어 주는 부분 ('0은 매우 힘듦', '10은 최고예요', '10 is happiest', '5 = 보통')
-SCORE_ANCHOR_PATTERN = re.compile(r"\d+\s*(?:은|는|=|:|is\b|means\b)\s*[^,.\n\d]*", re.IGNORECASE)
+# 'N~M', 'N부터 M까지', 'N에서 M 사이' 같은 범위
+SCORE_RANGE_PATTERN = re.compile(
+    r"(\d+(?:\.\d+)?|영)\s*(?:점\s*)?(?:에서|부터|~|〜|-|–|−)\s*(\d+(?:\.\d+)?)\s*(?:점\s*)?(?:사이|까지)?")
+# 숫자의 뜻을 풀어 주는 부분 ('0은 매우 힘듦', '10점이 최고', '5점이 보통', '10 is happiest', '5 = 보통')
+SCORE_ANCHOR_PATTERN = re.compile(
+    r"\d+\s*(?:점\s*)?(?:은|는|(?:이|가)(?!에요|예요|야|다|라|고|니|지|었|였)|=|:|is\b|means\b)\s*[^,.\n\d]*",
+    re.IGNORECASE)
+
+
+def _score_num(s):
+    return 0.0 if s == "영" else min(float(s), 100.0)  # 아주 긴 숫자도 넘치지 않게 100으로 잘라요
+
+
+def _score_range(m):
+    low, high = _score_num(m.group(1)), _score_num(m.group(2))
+    if high > 10 or (low <= 1 and high == 10):
+        return " "              # '0~10', '1~10', '1~100' 같은 기준(척도)은 빼요
+    if low <= high:
+        return f" {low:g} "     # '1~2점'처럼 범위로 답하면 낮은 쪽을 써요
+    return m.group(0)
 
 
 def parse_score(text):
     """AI 응답에서 감정 점수를 찾아 0~10 사이 정수로 바꿔요. 숫자가 없으면 None.
 
-    '10점 중 6점'처럼 문장으로 답해도 기준 숫자(10, 0~10 등)는 먼저 빼요.
-    괄호 속 설명과 '0은 매우 힘듦, 10은 매우 행복함' 같은 숫자 풀이도, 그 밖에 숫자가 남으면 빼고 봐요.
-    남은 숫자 중 '7점'처럼 '점'이 붙은 숫자가 있으면 처음 것을, 없으면 마지막 숫자를 점수로 써요.
+    '10점 중 6점'처럼 문장으로 답해도 기준 숫자(10, 0~10, 만점 등)는 먼저 빼요.
+    괄호 속 설명과 '0은 매우 힘듦, 10점이 최고' 같은 숫자 풀이도, 그 밖에 숫자가 남으면 빼고 봐요.
+    그래도 숫자가 여러 개 남으면 가장 낮은 숫자를 써요: 낮게 읽으면 응원 안내가 한 번 더 보일 뿐이지만,
+    높게 읽으면 꼭 필요한 안내를 놓칠 수 있어서예요. '1~2점'처럼 범위로 답하면 낮은 쪽을 써요.
     '70%' 같은 퍼센트는 무슨 뜻인지 알 수 없어서 점수로 쓰지 않아요 (숫자가 없으면 다시 시도 안내).
     '-3'처럼 음수면 0점으로 봐요 (힘든 마음 안내가 보이도록 안전한 쪽으로).
     """
-    text = SCORE_SCALE_PATTERN.sub(" ", text or "")
+    text = SCORE_RANGE_PATTERN.sub(_score_range, text or "")
+    text = SCORE_SCALE_PATTERN.sub(" ", text)
     text = re.sub(r"\d+(?:\.\d+)?\s*%", " ", text)
     for extra in (r"\([^()]*\)|\[[^\[\]]*\]|（[^（）]*）", SCORE_ANCHOR_PATTERN):
         stripped = re.sub(extra, " ", text)
         if re.search(r"\d", stripped):
             text = stripped
-    matches = list(re.finditer(r"(?:(?<![\w.])([-−]))?(\d+(?:\.\d+)?)(\s*점)?", text))
-    if not matches:
+    values = [-_score_num(m.group(2)) if m.group(1) else _score_num(m.group(2))
+              for m in re.finditer(r"(?:(?<![\w.])([-−]))?(\d+(?:\.\d+)?)", text)]
+    if not values:
         return None
-    m = next((m for m in matches if m.group(3)), matches[-1])
-    value = -float(m.group(2)) if m.group(1) else float(m.group(2))
-    return max(0, min(10, int(value + 0.5)))
+    return max(0, min(10, int(min(values) + 0.5)))
 
 
 def needs_care(score, text):
