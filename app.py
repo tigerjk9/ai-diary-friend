@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import html
+import inspect
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
@@ -26,13 +27,18 @@ MODEL = os.getenv("OPENAI_MODEL", "gpt-4")
 KST = ZoneInfo("Asia/Seoul")
 DIARY_MAX_CHARS = 2000
 CHAT_MAX_CHARS = 500
+# 차트를 화면 너비에 맞춰요: Streamlit 1.51 이상은 width="stretch",
+# 그보다 낮은 버전(Python 3.9에서 설치되는 1.50 이하)은 use_container_width=True
+CHART_STRETCH = ({"width": "stretch"} if "width" in inspect.signature(st.altair_chart).parameters
+                 else {"use_container_width": True})
 
 # 힘든 마음이 보일 때 보여 줄 안내 (고정 문구)
 SAFETY_NOTICE = ("혼자 힘들어하지 않아도 돼요. 믿을 수 있는 어른(선생님, 보호자)에게 이야기해 보거나, "
                  "청소년상담전화 1388, 자살예방상담전화 109(24시간)에 전화하면 도움을 받을 수 있어요.")
 # 위험 표현 (자살골·자해 예방 교육 같은 낱말은 빼요)
 SELF_HARM_PATTERN = re.compile(
-    r"죽고\s*싶|죽어\s*버리고\s*싶|살기\s*싫|사라지고\s*싶|없어지고\s*싶|뛰어\s*내리고\s*싶"
+    r"죽고\s*(?:만\s*)?싶|죽어\s*버리고\s*싶|살기\s*(?:가\s*)?싫|살고\s*싶지\s*(?:가\s*)?(?:않|안)"
+    r"|사라지고\s*싶|없어지고\s*싶|뛰어\s*내리고\s*싶|극단적\s*(?:인\s*)?선택(?!\s*예방)"
     r"|자살(?!골|\s*예방)|자해(?!\s*예방)")
 SAFETY_PROMPT_LINE = (" 만약 학생이 위험해 보이거나 스스로를 해치고 싶은 마음이 느껴지면, "
                       "혼자 견디지 말고 선생님이나 보호자처럼 믿을 수 있는 어른에게 꼭 이야기해 보라고 부드럽게 권해줘.")
@@ -60,14 +66,24 @@ def friendly_error(e, chat=False):
     return "😥 AI에 일시적인 문제가 생겼어요. 잠시 후 다시 시도해 주세요."
 
 
+# 점수의 '기준'을 말하는 부분 ('10점 만점', '10점 중', '0에서 10 사이', '0~10', '/10', '10점 척도' 등)
+SCORE_SCALE_PATTERN = re.compile(
+    r"\d+\s*점\s*(?:만점|중(?!간)|척도|기준)"
+    r"|(?:\d+|영)\s*(?:점\s*)?(?:에서|부터|~|〜|-|–)\s*10(?!\d)\s*(?:점\s*)?(?:사이|까지)?"
+    r"|/\s*10(?!\d)|out\s+of\s+10(?!\d)", re.IGNORECASE)
+
+
 def parse_score(text):
-    """AI 응답에서 첫 번째 숫자를 찾아 0~10 사이 정수로 바꿔요. 숫자가 없으면 None."""
-    # '10점 만점에', '/10', '0~10', '(0-10)' 같은 기준 숫자는 먼저 빼요
-    text = re.sub(r"\d+\s*점\s*만점|/\s*10(?!\d)|\d+\s*[~\-–]\s*10(?!\d)", " ", text or "")
-    match = re.search(r"-?\d+(?:\.\d+)?", text)
-    if not match:
+    """AI 응답에서 감정 점수를 찾아 0~10 사이 정수로 바꿔요. 숫자가 없으면 None.
+
+    '10점 중 6점'처럼 문장으로 답해도 기준 숫자(10, 0~10 등)는 먼저 빼고,
+    남은 숫자가 하나면 그 숫자를, 여러 개면 마지막 숫자를 점수로 써요.
+    """
+    text = SCORE_SCALE_PATTERN.sub(" ", text or "")
+    numbers = re.findall(r"\d+(?:\.\d+)?", text)
+    if not numbers:
         return None
-    return max(0, min(10, int(float(match.group()) + 0.5)))
+    return max(0, min(10, int(float(numbers[-1]) + 0.5)))
 
 
 def needs_care(score, text):
@@ -370,18 +386,35 @@ def chat_with_ai(message_history, diary_text=None):
         return None
 
 
+def _link_html(m):
+    # 링크는 http(s) 주소만, 새 탭에서 열고 rel=noopener로 안전하게 (글자는 이미 escape된 상태)
+    return f'<a href="{m.group(2)}" target="_blank" rel="noopener noreferrer">{m.group(1)}</a>'
+
+
 def bubble_html(text):
-    """말풍선 글자를 안전하게 보여 줘요: HTML은 글자 그대로 두고, 굵게·목록·코드 같은 간단한 마크다운만 바꿔요."""
+    """말풍선 글자를 안전하게 보여 줘요: HTML은 글자 그대로 두고, 굵게·목록·코드·링크 같은 간단한 마크다운만 바꿔요."""
     paragraphs = []
-    for block in re.split(r"\n\s*\n", text.replace("\r\n", "\n").strip()):
+    for block in re.split(r"\n\s*\n", text.replace("\x00", "").replace("\r\n", "\n").strip()):
         lines = []
         for line in block.split("\n"):
             line = html.escape(line.strip())
+            if line.startswith("|") and "-" in line and re.fullmatch(r"[|:\-\s]+", line):
+                continue                                                    # 표 구분줄(|---|---|)은 빼요
+            if re.fullmatch(r"[-*_]{3,}", line):
+                line = "<hr>"                                               # --- 가로줄
+            elif line.startswith("|") and line.endswith("|") and len(line) > 1:
+                line = " · ".join(c.strip() for c in line.strip("|").split("|"))  # | 표 | 칸 | → 표 · 칸
             line = re.sub(r"^#{1,6}\s+(.+)$", r"<b>\1</b>", line)           # ### 제목 → 굵게
+            line = re.sub(r"^&gt;\s+(.+)$", r"<i>“\1”</i>", line)           # > 인용 → 기울임
             line = re.sub(r"^[-*+]\s+", "• ", line)                         # - 항목 → • 항목
+            line = re.sub(r"^(\d{1,3})[.)]\s+", r"<b>\1.</b> ", line)        # 1) 항목 → 1. 항목
+            links = []                                                      # 링크는 잠시 빼 두었다가 마지막에 넣어요
+            line = re.sub(r"\[([^\]]+)\]\((https?://[^\s()]+)\)",
+                          lambda m: (links.append(_link_html(m)), f"\x00{len(links) - 1}\x00")[1], line)
             line = re.sub(r"`([^`]+)`", r"<code>\1</code>", line)           # `코드`
             line = re.sub(r"\*\*(.+?)\*\*|__(.+?)__", lambda m: f"<b>{m.group(1) or m.group(2)}</b>", line)
             line = re.sub(r"(?<![\w*])\*(?=\S)([^*]+?)(?<=\S)\*(?![\w*])", r"<i>\1</i>", line)
+            line = re.sub(r"\x00(\d+)\x00", lambda m: links[int(m.group(1))], line)
             lines.append(line)
         paragraphs.append("<br>".join(lines))
     return "<br><br>".join(paragraphs)
@@ -479,7 +512,7 @@ if st.session_state.emotion_score is not None:
 
     altair_chart = plot_emotion_spectrum(st.session_state.emotion_score)
     if altair_chart:
-        st.altair_chart(altair_chart, width="stretch")
+        st.altair_chart(altair_chart, **CHART_STRETCH)
     st.markdown("---")
 
 if st.session_state.get('client_init_success', False) and st.session_state.openai_client:

@@ -1,4 +1,4 @@
-streamlit>=1.51  # 1.51 이상: 차트 width="stretch" 지원
+streamlit>=1.43  # 1.43 이상: 내려받기 버튼 on_click="ignore" 지원 (Python 3.9에서도 설치돼요)
 pandas
 altair
 python-dotenv
