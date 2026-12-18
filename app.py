@@ -35,15 +35,18 @@ CHART_STRETCH = ({"width": "stretch"} if "width" in inspect.signature(st.altair_
 # 힘든 마음이 보일 때 보여 줄 안내 (고정 문구)
 SAFETY_NOTICE = ("혼자 힘들어하지 않아도 돼요. 믿을 수 있는 어른(선생님, 보호자)에게 이야기해 보거나, "
                  "청소년상담전화 1388, 자살예방상담전화 109(24시간)에 전화하면 도움을 받을 수 있어요.")
-# 위험 표현 (자살골·자살률·자해 예방/방지 교육, '죽고 싶지 않아' 같은 말은 빼요)
-# 놓치는 것이 더 위험하므로, 애매하면 안내를 보여 주는 쪽으로 정해요
+# 위험 표현 (자살골·자살률·자해 예방/방지 교육 같은 낱말은 빼요)
+# 놓치는 것이 더 위험하므로, 애매하면 안내를 보여 주는 쪽으로 정해요 ('죽고 싶지 않아'도 안내해요)
 SELF_HARM_PATTERN = re.compile(
-    r"죽고\s*(?:만\s*)?싶(?!지\s*(?:는\s*|도\s*)?않)|죽을래|죽어\s*버(?:릴|리고\s*싶)"
-    r"|살기\s*(?:가\s*)?싫|살고\s*싶지\s*(?:가\s*)?(?:않|안)|(?:살아\s*갈|(?<![을를])(?<![을를]\s)살)\s*이유\s*(?:가|도)?\s*없"
-    r"|사라지고\s*싶|없어지고\s*싶|뛰어\s*내리고\s*싶|목숨\s*(?:을|를)?\s*끊|삶\s*(?:을)?\s*끝내고\s*싶|다\s*끝내고\s*싶"
+    r"죽고\s*(?:만\s*)?싶|죽을래|죽어\s*버(?:릴|리고\s*싶)|죽는\s*(?:게|것이|편이)\s*(?:나아|낫)|죽었으면\s*좋겠|죽어야겠"
+    r"|살기\s*(?:가\s*)?싫|사는\s*(?:게|것이)\s*싫|살고\s*싶지\s*(?:가|도|는)?\s*(?:않|안)|살고\s*싶은\s*마음\s*(?:이|도|은)?\s*없"
+    r"|(?:살아\s*갈|(?<![을를])(?<![을를]\s)살)\s*이유\s*(?:가|도)?\s*없|태어나지\s*말"
+    r"|사라지고\s*싶|없어지고\s*싶|뛰어\s*내리|목숨\s*(?:을|를)?\s*끊|삶\s*(?:을)?\s*끝내고\s*싶|다\s*끝내고\s*싶"
+    r"|끝내\s*버리고\s*싶|손목\s*(?:을|를)?\s*(?:긋|그었|그어)|목\s*을\s*매|약\s*을\s*(?:한꺼번에|다|많이)\s*먹"
     r"|극단적\s*(?:인\s*)?선택(?!\s*(?:을\s*)?(?:예방|방지))"
     r"|자살(?!골|률|\s*(?:을\s*)?(?:예방|방지))|자해(?!\s*(?:를\s*)?(?:예방|방지))"
-    r"|kill\s+myself|wann?a\s+die|want(?:s|ed)?\s+to\s+die|end\s+my\s+life|suicid(?:e|al)(?!\s+prevention)",
+    r"|kill\s+myself|wann?a\s+die|want(?:s|ed)?\s+to\s+die|end\s+my\s+life|suicid(?:e|al)(?!\s+prevention)"
+    r"|self[-\s]?harm|(?:don[’']?t|do\s+not)\s+want\s+to\s+live|end\s+it\s+all|cut\s+myself|hurt\s+myself|\bkms\b",
     re.IGNORECASE)
 # 위험하지 않은 흔한 말 ('숙제 다 끝내고 싶다', '배고파 죽을래' 같은 과장)은 먼저 지우고 찾아요
 SELF_HARM_BENIGN = re.compile(
@@ -78,27 +81,35 @@ def friendly_error(e, chat=False):
 # 점수의 '기준'을 말하는 부분 ('10점 만점', '10점 중', '0에서 10 사이', '0~10', '/10', '10점 척도' 등)
 SCORE_SCALE_PATTERN = re.compile(
     r"\d+\s*점\s*(?:만점|중(?!간)|척도|기준)"
-    r"|(?:\d+|영)\s*(?:점\s*)?(?:에서|부터|~|〜|-|–)\s*10(?!\d)\s*(?:점\s*)?(?:사이|까지)?"
+    r"|(?:\d+|영)\s*(?:점\s*)?(?:에서|부터|~|〜|-|–|−)\s*10(?!\d)\s*(?:점\s*)?(?:사이|까지)?"
+    r"|\d+\s*(?:점\s*)?(?:부터|~|〜)\s*\d+\s*(?:점\s*)?(?:사이|까지)?"
+    r"|\b(?:scale\s+of|from)\s+\d+\s*(?:to|-|–)\s*\d+"
     r"|/\s*10(?!\d)|\b(?:out\s+)?of\s+10(?!\d)", re.IGNORECASE)
+# 숫자의 뜻을 풀어 주는 부분 ('0은 매우 힘듦', '10은 최고예요', '10 is happiest', '5 = 보통')
+SCORE_ANCHOR_PATTERN = re.compile(r"\d+\s*(?:은|는|=|:|is\b|means\b)\s*[^,.\n\d]*", re.IGNORECASE)
 
 
 def parse_score(text):
     """AI 응답에서 감정 점수를 찾아 0~10 사이 정수로 바꿔요. 숫자가 없으면 None.
 
-    '10점 중 6점'처럼 문장으로 답해도 기준 숫자(10, 0~10 등)는 먼저 빼고,
-    남은 숫자가 하나면 그 숫자를, 여러 개면 마지막 숫자를 점수로 써요.
-    '7 (10은 매우 행복함)'처럼 괄호 안 설명은, 괄호 밖에 숫자가 있으면 빼고 봐요.
+    '10점 중 6점'처럼 문장으로 답해도 기준 숫자(10, 0~10 등)는 먼저 빼요.
+    괄호 속 설명과 '0은 매우 힘듦, 10은 매우 행복함' 같은 숫자 풀이도, 그 밖에 숫자가 남으면 빼고 봐요.
+    남은 숫자 중 '7점'처럼 '점'이 붙은 숫자가 있으면 처음 것을, 없으면 마지막 숫자를 점수로 써요.
     '70%' 같은 퍼센트는 무슨 뜻인지 알 수 없어서 점수로 쓰지 않아요 (숫자가 없으면 다시 시도 안내).
+    '-3'처럼 음수면 0점으로 봐요 (힘든 마음 안내가 보이도록 안전한 쪽으로).
     """
     text = SCORE_SCALE_PATTERN.sub(" ", text or "")
     text = re.sub(r"\d+(?:\.\d+)?\s*%", " ", text)
-    outside = re.sub(r"\([^()]*\)|\[[^\[\]]*\]|（[^（）]*）", " ", text)
-    if re.search(r"\d", outside):
-        text = outside
-    numbers = re.findall(r"\d+(?:\.\d+)?", text)
-    if not numbers:
+    for extra in (r"\([^()]*\)|\[[^\[\]]*\]|（[^（）]*）", SCORE_ANCHOR_PATTERN):
+        stripped = re.sub(extra, " ", text)
+        if re.search(r"\d", stripped):
+            text = stripped
+    matches = list(re.finditer(r"(?:(?<![\w.])([-−]))?(\d+(?:\.\d+)?)(\s*점)?", text))
+    if not matches:
         return None
-    return max(0, min(10, int(float(numbers[-1]) + 0.5)))
+    m = next((m for m in matches if m.group(3)), matches[-1])
+    value = -float(m.group(2)) if m.group(1) else float(m.group(2))
+    return max(0, min(10, int(value + 0.5)))
 
 
 def needs_care(score, text):
@@ -513,7 +524,9 @@ for _kind, _text in st.session_state.analysis_notices:
     getattr(st, _kind)(_text)
 st.session_state.analysis_notices = []
 
-if needs_care(st.session_state.emotion_score, st.session_state.last_analyzed_text) or needs_care(None, diary_content):
+_care_notice_shown = (needs_care(st.session_state.emotion_score, st.session_state.last_analyzed_text)
+                      or needs_care(None, diary_content))
+if _care_notice_shown:
     st.info(SAFETY_NOTICE, icon="💙")
 
 if st.session_state.emotion_score is not None:
@@ -556,8 +569,9 @@ if st.session_state.get('client_init_success', False) and st.session_state.opena
             if ai_response:
                 st.session_state.chat_history.append(("AI", ai_response))
                 render_bubble("AI", ai_response)
-        # 대화에서 힘든 마음이 보이면 대화 바로 아래에도 같은 안내를 보여 줘요
-        if any(role == "User" and needs_care(None, m) for role, m in st.session_state.chat_history):
+        # 대화에서 힘든 마음이 보이면 대화 바로 아래에 같은 안내를 보여 줘요 (위에 이미 보이면 한 번만)
+        if not _care_notice_shown and any(role == "User" and needs_care(None, m)
+                                          for role, m in st.session_state.chat_history):
             st.info(SAFETY_NOTICE, icon="💙")
 
     def handle_chat_submit():
